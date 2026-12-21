@@ -1,0 +1,174 @@
+CTF media forensics guide: image, audio, video
+Dec 21, 2026 · @Abir
+Rule ekta: age file-ta ki seta confirm kor, tarpor metadata, strings, embedded file, ar sobsheshe stego tool. Ei order-e gele beshir bhag easy challenge-er flag tool brute-force charai ber hoy.
+Setup: ek command-e sob tool
+Kali/Parrot-e beshir bhag already ache. Debian/Ubuntu-te ei line-ta ekbar chalao:
+sudo apt update && sudo apt install -y \
+  exiftool binwalk foremost steghide outguess pngcheck imagemagick \
+  ffmpeg sox mediainfo mkvtoolnix zbar-tools tesseract-ocr \
+  multimon-ng minimodem fcrackzip john xxd p7zip-full
+Egula apt-e nai, alada install:
+# zsteg (PNG/BMP LSB scanner) - Ruby gem
+sudo gem install zsteg
+
+# stegseek (steghide password cracker, stegcracker er fast version)
+wget https://github.com/RickdeJager/stegseek/releases/latest/download/stegseek.deb
+sudo apt install ./stegseek.deb
+
+# stegoveritas (all-in-one image stego) - Python
+pip install stegoveritas && stegoveritas_install_deps
+Online (install chara, fast first look): Aperi’Solve (aperisolve.com) ekbare zsteg + steghide + outguess + binwalk + exiftool + strings chalay image-er upor. GUI: Stegsolve.jar (bit-plane dekhar jonno), Audacity / Sonic Visualiser (audio spectrogram), Wireshark (pcap).
+First 5 minutes: je kono file paile
+Stego tool-e jaowar age eigula always chalao. 70%+ easy challenge ekhanei flag diye dey.
+file mystery.xxx          # asole eta ki? extension mitthe bolte pare
+exiftool mystery.xxx      # metadata, comment, author, GPS - flag prayshoi ekhane
+strings -n 8 mystery.xxx  # readable text; | grep -i flag দিয়ে filter
+strings -e l mystery.xxx  # 16-bit little-endian strings (missed text)
+binwalk mystery.xxx       # vitore onno file lukano ache kina (zip/png/elf)
+binwalk -e mystery.xxx    # paile extract kore dao (_mystery.xxx.extracted/)
+xxd mystery.xxx | head     # magic bytes nijer chokhe dekho
+xxd mystery.xxx | tail     # file-er sheshe append kora data?
+Flag খুঁজার quick filter:
+strings mystery.xxx | grep -iE 'flag|ctf|\{.*\}'
+Magic bytes chena (file command mitthe bolle xxd | head diye miliye nao):
+Bytes (hex)	File
+89 50 4E 47	PNG
+FF D8 FF	JPEG
+50 4B 03 04	ZIP / docx / jar / apk
+52 49 46 46	WAV / AVI / WEBP (RIFF)
+1A 45 DF A3	MKV / WEBM
+00 00 00 .. 66 74 79 70	MP4 (ftyp)
+49 44 33	MP3 (ID3)
+7F 45 4C 46	ELF (Linux binary)
+Binwalk je .extracted folder banay seta untrusted — alada khali folder-e rakho, vitorer script直接 run koro na.
+Image (PNG / JPG / BMP / GIF)
+First-5-minutes korar por image-specific jaygay jao.
+Step 1 — LSB / bit-plane (PNG, BMP): eta image stego-r sobcheye common.
+zsteg -a cover.png        # sob LSB channel/bit combination scan (PNG/BMP only)
+zsteg -E 'b1,rgb,lsb,xy' cover.png  # specific payload extract
+stegoveritas cover.png    # auto: metadata + sob bit-plane + LSB brute + color map
+GUI chaile Stegsolve.jar — arrow key diye red/green/blue plane 0-7 ek ek kore dekho, lekha vese uthbe.
+Step 2 — steghide (JPG, BMP, WAV, AU): password diye hide kora data.
+steghide info secret.jpg                       # kichu embed ache kina
+steghide extract -sf secret.jpg -p 'password'  # jana password
+stegseek secret.jpg /usr/share/wordlists/rockyou.txt  # password crack (super fast)
+stegseek rockyou.txt-er 1.4 crore password ~2 second-e try kore — password na janle eta first choice.
+Step 3 — JPEG-specific: outguess -r secret.jpg out.txt (outguess tool), ar stegdetect diye jsteg/jphide detect.
+Step 4 — corrupt / wrong header: image khulche na ba ulta?
+pngcheck -v broken.png    # kon chunk vanga, CRC error dekhay
+PNG-r width/height field icche kore vul kore ki akta lukale (classic trick), ei script-ta CRC theke asol dimension ber kore thik kore dey — main workspace-e fixdim.py name-e save kora ache, test koreo dekhlam kaj kore:
+import struct, zlib, sys
+d = bytearray(open(sys.argv[1],'rb').read())
+crc = struct.unpack('>I', d[29:33])[0]
+for w in range(1,4097):
+    head = zlib.crc32(d[12:16]+struct.pack('>I',w))
+    for h in range(1,4097):
+        if zlib.crc32(struct.pack('>I',h)+d[24:29], head)==crc:
+            d[16:24]=struct.pack('>II',w,h)
+            open('fixed.png','wb').write(d); sys.exit(f'{w}x{h}')
+JPEG vanga hole xxd diye FF D8 (start) ar FF D9 (end) marker ache kina check koro.
+Step 5 — appended / embedded file: binwalk -e image.png. Prayshoi PNG-r shesh-e ekta ZIP jora thake — binwalk dhore, foremost -i image.png -o out careve kore ber kore ane.
+Audio (WAV / MP3 / OGG / FLAC)
+First-5-minutes (exiftool, strings, binwalk) age chalao — mp3 ID3 tag-e prayshoi flag thake.
+Step 1 — spectrogram (sobcheye common): audio-r vitore lekha/QR “eke” rakha thake, kane shona jay na, chokhe dekha jay.
+sox sound.wav -n spectrogram -o spec.png   # quick spectrogram png
+ffmpeg -i sound.wav -lavfi showspectrumpic=s=1600x800 spec.png  # alternative
+GUI: Audacity (file khulo → track name-er drop-down → Spectrogram) ba Sonic Visualiser. High-frequency-te lekha vese uthbe. Doko-doko kaj na korle frequency range zoom koro.
+Step 2 — encoded tone (beep/noise shona jay): je dhoroner awaj, shei demodulator.
+# DTMF (phone keypad tone) -> digit
+multimon-ng -a DTMF -t wav sound.wav
+
+# Morse code (beep) -> text
+multimon-ng -a MORSE_CW -t wav sound.wav
+
+# FSK / modem-like noise
+minimodem --rx -f sound.wav 1200     # baud rate try: 300, 1200, 2400
+multimon-ng raw chaile age convert: sox in.wav -t raw -r 22050 -e signed -b 16 -c 1 - | multimon-ng -t raw -a DTMF -.
+Step 3 — SSTV (radio-image awaj, “beep-boop” slow): qsstv diye decode kore image ber hoy (audio play kore qsstv-te feed koro).
+Step 4 — reverse / speed / channel trick:
+sox in.wav rev.wav reverse        # ulta kore shono (lukano message)
+sox in.wav slow.wav tempo 0.5     # slow kore (pitch thik rakhe)
+sox in.wav L.wav remix 1          # left channel alada
+sox in.wav R.wav remix 2          # right channel alada
+Ek channel-e music, onno channel-e message — ei trick common, tai channel alada korei dekho.
+Step 5 — WAV LSB (audio-teo LSB hoy): stegolsb wavsteg -r -i stego.wav -o out.txt -n 1 -b 1000 (stego-lsb pip package). steghide-o WAV support kore, tai steghide/stegseek WAV-eo chalano jay.
+Video (MP4 / MKV / AVI / WEBM)
+Video mane ekta container — vitore video stream + audio stream + subtitle + attachment. Protita alada kore dekhte hobe.
+Step 1 — ki ki stream ache dekho:
+ffprobe -v error -show_format -show_streams video.mp4
+mediainfo video.mp4        # manush-friendly summary
+mkvmerge -i video.mkv      # MKV-r track list (attachment prayshoi ekhane)
+exiftool video.mp4         # metadata/comment
+binwalk video.mp4          # appended file
+Step 2 — audio track alada koro (tarpor upor-er Audio section-er pura process chalao — spectrogram/Morse prayshoi video-r audio-te thake):
+ffmpeg -i video.mp4 -vn -acodec pcm_s16le audio.wav
+Step 3 — subtitle / attachment ber koro: flag prayshoi hidden subtitle track ba MKV attachment-e thake.
+ffmpeg -i video.mkv -map 0:s:0 subs.srt       # subtitle track
+mkvextract video.mkv tracks 2:hidden.aac      # track 2 (id ffprobe theke)
+mkvextract video.mkv attachments 1            # attached file
+Step 4 — frame-e bhenge felo: ekta frame-e QR/lekha ek second-er jonno flash kore — chokhe dhora pore na.
+mkdir frames
+ffmpeg -i video.mp4 frames/%04d.png           # protita frame png
+Hazar hazar frame hole shudhu scene-change frame nao, nahole chokhe scan kora osম্ভব:
+ffmpeg -i video.mp4 -vf "select='gt(scene,0.3)'" -fps_mode vfr sc%03d.png
+Step 5 — frame-er bhitore khojo: sob frame-e QR/barcode ache kina ek shote:
+for f in frames/*.png; do zbarimg --raw -q "$f" && echo "  ^ $f"; done
+for f in frames/*.png; do tesseract "$f" - 2>/dev/null; done | grep -i flag
+Dui frame-er difference-e lekha lukano thakle (ekta frame theke arek frame bhag korle vese othe):
+ffmpeg -i video.mp4 -vf "tblend=all_mode=difference" diff.mp4
+Er por diff.mp4-ke abar frame-e bhenge dekho.
+Data paowar por: decode ar crack
+Stego tool kichu ber korlo kintu eta flag na — encoded ba encrypted. Ei order-e check koro.
+Encoding chena (flag na, kintu chena patterns):
+# Base64 (A-Z a-z 0-9 + / sheshe =)
+echo 'ZmxhZ3t9' | base64 -d
+# Base32 (boro capital + 2-7, sheshe =)
+echo 'MZXW6===' | base32 -d
+# Hex (shudhu 0-9 a-f)
+echo '666c6167' | xxd -r -p
+# ROT13 / Caesar
+echo 'synt' | tr 'A-Za-z' 'N-ZA-Mn-za-m'
+Na chinle CyberChef (gchq.github.io/CyberChef) — “Magic” operation auto-detect kore base64/hex/rot/etc. Online, install lage na. Multi-layer encoding (base64-r vitore hex) ekhane sobcheye sohoj.
+Binary / weird text: ....- dekhle Morse, 01001000 dekhle binary (echo | perl -lpe '$_=pack"B*",$_'), emoji/zero-width space dekhle unicode stego (unicode-steganography.com).
+Password-protected archive paile:
+# ZIP
+fcrackzip -u -D -p rockyou.txt secret.zip      # fast dictionary
+zip2john secret.zip > h.txt && john --wordlist=rockyou.txt h.txt
+# RAR / 7z
+rar2john secret.rar > h.txt && john h.txt
+7z2john secret.7z > h.txt && john h.txt
+Hash paile (crypto CTF-er sathe overlap): hash-identifier ba hashid diye type chine, tarpor john ba hashcat -m <mode> hash.txt rockyou.txt.
+Wordlist: rockyou.txt beshir bhag system-e /usr/share/wordlists/rockyou.txt (Kali) ba /usr/share/wordlists/rockyou.txt.gz — gunzip kore nita hoy ekbar.
+Clue theke tool: quick lookup
+Ja dekhcho → ja chalabe.
+Ja dekhcho / shuncho	Tool
+Je kono file, kichu jani na	file, exiftool, strings, binwalk
+PNG/BMP, LSB sondeho	zsteg -a, Stegsolve, stegoveritas
+JPG/WAV, password thakte pare	steghide, stegseek + rockyou
+Image khulche na / dimension vul	pngcheck -v, fixdim.py, PCRT
+File-er vitore arek file	binwalk -e, foremost
+Audio, keu kichu bollo na	spectrogram (sox/Audacity)
+Phone keypad / beep tone	multimon-ng -a DTMF
+Beep beep (dot-dash)	multimon-ng -a MORSE_CW
+Modem / fax noise	minimodem, SSTV hole qsstv
+Video file	ffprobe, mkvmerge -i, frame extract
+Hidden QR/text in frames	ffmpeg frames + zbarimg + tesseract
+Base64/hex/rot-looking text	CyberChef Magic, base64 -d, xxd -r
+password-protected zip/rar	fcrackzip, *2john + john
+.pcap file	Wireshark, tshark, foremost
+PNG CRC/dimension beshi vangle PCRT (github.com/sherlly/PCRT) manual-er cheye bhalo kaj kore.
+Practice plan ar A-to-Z checklist
+Kothay practice korbe:
+• picoCTF (play.picoctf.org) — Forensics category-te image/audio/video stego, beginner-friendly, free.
+• CTFlearn ar Root-Me (Steganography section) — chhoto chhoto standalone challenge, ekta kore concept.
+• Tumi already TryHackMe-te acho — ekhane “Steganography” ar “Forensics” room gulo koro.
+• Practice sample banaw: steghide embed, zsteg, ffmpeg diye nije hide kore nije solve koro — tool-er behavior hate boshe jabe.
+Protita challenge-e ei checklist mene cholo:
+[ ] file + exiftool + strings | grep -i flag — always first
+[ ] binwalk (+ -e jodi kichu dhore)
+[ ] File type onujayi dedicated path (image → zsteg/steghide/stegseek; audio → spectrogram; video → stream split)
+[ ] Jeta ber holo seta decode korar try (CyberChef Magic)
+[ ] Atke gele: xxd | head/tail diye nijer chokhe byte dekho, header thik ache kina
+[ ] Tao na hole AperiSolve-e feli diye ki ki tool kichu dhore — shei direction-e jao
+Mane rakhar mantra: Confirm → Metadata → Strings → Embedded → Stego. Beshir bhag easy/medium challenge prothom tinta step-ei pore jay; stego tool sobar sheshe, prothom na.
+Je bhul nutunra kore: shurutei zsteg/steghide-e lafiye pore — kintu strings ba exiftool-ei flag thake. Ar ekta: JPG-te zsteg chalায় (zsteg PNG/BMP only), WAV-e ffmpeg spectrogram korte vule jay. File type ta age nishchit koro.
